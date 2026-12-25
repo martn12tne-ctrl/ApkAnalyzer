@@ -1,0 +1,1216 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Accept licenses and install SDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.2
+
+      - name: Materialize project files
+        run: |
+          if [ -f settings.gradle ]; then
+            echo "Project already materialized — skipping"
+            exit 0
+          fi
+
+          mkdir -p .github/workflows
+          mkdir -p app/src/main/java/com/phantom/apkanalyzer/analyzer
+          mkdir -p app/src/main/java/com/phantom/apkanalyzer/ui
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/layout
+
+          cat > .gitignore <<'EOF'
+          .gradle/
+          build/
+          app/build/
+          local.properties
+          .idea/
+          *.iml
+          EOF
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "ApkAnalyzer"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          buildscript {
+              repositories { google(); mavenCentral() }
+              dependencies {
+                  classpath 'com.android.tools.build:gradle:8.2.0'
+                  classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.20'
+              }
+          }
+          allprojects { repositories { google(); mavenCentral() } }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m
+          org.gradle.daemon=false
+          org.gradle.parallel=false
+          org.gradle.caching=true
+          android.useAndroidX=true
+          kotlin.code.style=official
+          kotlin.incremental=false
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.phantom.apkanalyzer'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.phantom.apkanalyzer"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              buildTypes { release { minifyEnabled false } }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+              buildFeatures { viewBinding true }
+          }
+          dependencies {
+              implementation 'androidx.core:core-ktx:1.12.0'
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'com.google.android.material:material:1.11.0'
+              implementation 'androidx.recyclerview:recyclerview:1.3.2'
+              implementation 'androidx.cardview:cardview:1.0.0'
+              implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+              implementation('org.smali:dexlib2:2.5.2') {
+                  exclude group: 'com.google.guava', module: 'guava'
+              }
+              implementation 'com.google.guava:guava:32.1.2-android'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="false"
+                  android:label="APK Analyzer"
+                  android:supportsRtl="true"
+                  android:theme="@style/AppTheme">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/themes.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="Theme.Material3.Dark.NoActionBar">
+                  <item name="android:windowBackground">#07060F</item>
+                  <item name="android:statusBarColor">#07060F</item>
+                  <item name="android:navigationBarColor">#07060F</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">APK Analyzer</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_drop.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#0C0A18" />
+              <stroke android:width="1.5dp" android:color="#4DE0FF" android:dashWidth="6dp" android:dashGap="4dp" />
+              <corners android:radius="20dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_panel.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#0E0B1B" />
+              <stroke android:width="1dp" android:color="#2A2240" />
+              <corners android:radius="18dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_stat.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#0D0A18" />
+              <stroke android:width="1dp" android:color="#3A1E4A" />
+              <corners android:radius="16dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_chip.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#08060F" />
+              <stroke android:width="1dp" android:color="#2A2240" />
+              <corners android:radius="12dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_search.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#06040D" />
+              <stroke android:width="1dp" android:color="#4DE0FF" />
+              <corners android:radius="14dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_btn_gradient.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient android:startColor="#FF3EA5" android:endColor="#5BE1FF" android:angle="0" android:type="linear" />
+              <corners android:radius="14dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_btn_outline.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#00000000" />
+              <stroke android:width="1dp" android:color="#4A3A66" />
+              <corners android:radius="14dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_tab_active.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient android:startColor="#FF3EA5" android:endColor="#5BE1FF" android:angle="0" android:type="linear" />
+              <corners android:radius="12dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_tab_inactive.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#0E0B1B" />
+              <stroke android:width="1dp" android:color="#2A2240" />
+              <corners android:radius="12dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/drawable/bg_row.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#0C0A18" />
+              <stroke android:width="1dp" android:color="#241C38" />
+              <corners android:radius="14dp" />
+          </shape>
+          EOF
+
+          cat > app/src/main/res/layout/activity_main.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <androidx.recyclerview.widget.RecyclerView
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/recycler"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="#07060F"
+              android:clipToPadding="false"
+              android:paddingBottom="20dp" />
+          EOF
+
+          cat > app/src/main/res/layout/item_header.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layoutDirection="rtl"
+              android:orientation="vertical"
+              android:padding="14dp">
+
+              <LinearLayout
+                  android:id="@+id/boxDrop"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:background="@drawable/bg_drop"
+                  android:clickable="true"
+                  android:focusable="true"
+                  android:gravity="center"
+                  android:orientation="vertical"
+                  android:paddingTop="24dp"
+                  android:paddingBottom="24dp">
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="＋ اختر ملف APK"
+                      android:textColor="#FFFFFF"
+                      android:textSize="18sp"
+                      android:textStyle="bold" />
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="8dp"
+                      android:text="اسحب الملف هنا أو اضغط حتى تختاره"
+                      android:textColor="#9A93B8"
+                      android:textSize="12sp" />
+              </LinearLayout>
+
+              <ProgressBar
+                  android:id="@+id/progressBar"
+                  style="?android:attr/progressBarStyleHorizontal"
+                  android:layout_width="match_parent"
+                  android:layout_height="4dp"
+                  android:layout_marginTop="12dp"
+                  android:max="100"
+                  android:progress="0"
+                  android:progressTint="#FF3EA5" />
+
+              <TextView
+                  android:id="@+id/tvStatus"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:background="@drawable/bg_panel"
+                  android:gravity="center"
+                  android:padding="16dp"
+                  android:text="بانتظار اختيار ملف"
+                  android:textColor="#6EE7FF"
+                  android:textSize="14sp"
+                  android:textStyle="bold" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:orientation="horizontal">
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="5dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_stat"
+                      android:gravity="center"
+                      android:orientation="vertical"
+                      android:padding="14dp">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="النصوص"
+                          android:textColor="#8C86A8"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tvTexts"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="4dp"
+                          android:fontFamily="monospace"
+                          android:text="0"
+                          android:textColor="#FF4FB2"
+                          android:textSize="26sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="5dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_stat"
+                      android:gravity="center"
+                      android:orientation="vertical"
+                      android:padding="14dp">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="ملفات DEX"
+                          android:textColor="#8C86A8"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tvDex"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="4dp"
+                          android:fontFamily="monospace"
+                          android:text="0"
+                          android:textColor="#6EE7FF"
+                          android:textSize="26sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:orientation="horizontal">
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="5dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_stat"
+                      android:gravity="center"
+                      android:orientation="vertical"
+                      android:padding="14dp">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="الدوال"
+                          android:textColor="#8C86A8"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tvMethods"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="4dp"
+                          android:fontFamily="monospace"
+                          android:text="0"
+                          android:textColor="#FF4FB2"
+                          android:textSize="26sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="5dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_stat"
+                      android:gravity="center"
+                      android:orientation="vertical"
+                      android:padding="14dp">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="المطابقات"
+                          android:textColor="#8C86A8"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tvMatches"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="4dp"
+                          android:fontFamily="monospace"
+                          android:text="0"
+                          android:textColor="#FF4FB2"
+                          android:textSize="26sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <TextView
+                  android:id="@+id/tvFile"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:background="@drawable/bg_chip"
+                  android:fontFamily="monospace"
+                  android:gravity="center"
+                  android:padding="12dp"
+                  android:text="لم يتم اختيار ملف"
+                  android:textColor="#6EE7FF"
+                  android:textSize="12sp" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="14dp"
+                  android:orientation="horizontal">
+
+                  <TextView
+                      android:id="@+id/tvTabPriority"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="5dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_tab_active"
+                      android:clickable="true"
+                      android:focusable="true"
+                      android:gravity="center"
+                      android:padding="14dp"
+                      android:text="⚡ الأولوية"
+                      android:textColor="#0B0614"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+
+                  <TextView
+                      android:id="@+id/tvTabMethods"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="5dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_tab_inactive"
+                      android:clickable="true"
+                      android:focusable="true"
+                      android:gravity="center"
+                      android:padding="14dp"
+                      android:text="% الدوال"
+                      android:textColor="#C9C3E6"
+                      android:textSize="13sp" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:orientation="horizontal">
+
+                  <TextView
+                      android:id="@+id/tvTabKeywords"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="5dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_tab_inactive"
+                      android:clickable="true"
+                      android:focusable="true"
+                      android:gravity="center"
+                      android:padding="14dp"
+                      android:text="# الكلمات"
+                      android:textColor="#C9C3E6"
+                      android:textSize="13sp" />
+
+                  <TextView
+                      android:id="@+id/tvTabTexts"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginHorizontal="5dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_tab_inactive"
+                      android:clickable="true"
+                      android:focusable="true"
+                      android:gravity="center"
+                      android:padding="14dp"
+                      android:text="₪ النصوص"
+                      android:textColor="#C9C3E6"
+                      android:textSize="13sp" />
+              </LinearLayout>
+
+              <EditText
+                  android:id="@+id/etSearch"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:background="@drawable/bg_search"
+                  android:hint="دوّر على دالة، كلاس، أو كلمة مفتاحية..."
+                  android:inputType="text"
+                  android:padding="14dp"
+                  android:singleLine="true"
+                  android:textColor="#FFFFFF"
+                  android:textColorHint="#8C86A8"
+                  android:textSize="13sp" />
+
+              <TextView
+                  android:id="@+id/btnExport"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:background="@drawable/bg_btn_gradient"
+                  android:clickable="true"
+                  android:focusable="true"
+                  android:gravity="center"
+                  android:padding="16dp"
+                  android:text="⬇ تصدير"
+                  android:textColor="#05030A"
+                  android:textSize="15sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:id="@+id/btnNew"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:background="@drawable/bg_btn_outline"
+                  android:clickable="true"
+                  android:focusable="true"
+                  android:gravity="center"
+                  android:padding="16dp"
+                  android:text="↻ جديد"
+                  android:textColor="#FFFFFF"
+                  android:textSize="14sp" />
+
+              <TextView
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="14dp"
+                  android:text="النتائج"
+                  android:textColor="#C9C3E6"
+                  android:textSize="13sp"
+                  android:textStyle="bold" />
+          </LinearLayout>
+          EOF
+
+          cat > app/src/main/res/layout/item_row.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layout_marginHorizontal="14dp"
+              android:layout_marginTop="8dp"
+              android:background="@drawable/bg_row"
+              android:layoutDirection="rtl"
+              android:orientation="vertical"
+              android:padding="12dp">
+
+              <TextView
+                  android:id="@+id/tvTitle"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:ellipsize="middle"
+                  android:singleLine="true"
+                  android:textColor="#FFFFFF"
+                  android:textSize="13sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:id="@+id/tvSubtitle"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="4dp"
+                  android:fontFamily="monospace"
+                  android:textColor="#6EE7FF"
+                  android:textSize="11sp" />
+
+              <TextView
+                  android:id="@+id/tvMeta"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="4dp"
+                  android:textColor="#8C86A8"
+                  android:textSize="10sp" />
+          </LinearLayout>
+          EOF
+
+          cat > app/src/main/java/com/phantom/apkanalyzer/analyzer/Rules.kt <<'EOF'
+          package com.phantom.apkanalyzer.analyzer
+
+          object Rules {
+              val priority: List<Pair<String, Int>> = listOf(
+                  "IInAppBillingService" to 5,
+                  "BillingClient" to 5,
+                  "SkuDetails" to 5,
+                  "ProductDetails" to 5,
+                  "BillingFlowParams" to 5,
+                  "AcknowledgePurchaseParams" to 5,
+                  "ConsumeParams" to 5,
+                  "QueryProductDetailsParams" to 5,
+                  "QueryPurchasesParams" to 5,
+                  "acknowledgePurchase" to 4,
+                  "consumeAsync" to 4,
+                  "launchBillingFlow" to 4,
+                  "queryPurchases" to 4,
+                  "querySkuDetails" to 4,
+                  "queryProductDetails" to 4,
+                  "onPurchasesUpdated" to 4,
+                  "PurchaseResult" to 4,
+                  "verifyPurchase" to 4,
+                  "validatePurchase" to 4,
+                  "validateReceipt" to 4,
+                  "isPurchaseValid" to 4
+              )
+
+              val keywords: List<String> = listOf(
+                  "billing", "purchase", "inapp", "iap", "subscription",
+                  "sku", "premium", "pro", "unlock", "vip",
+                  "trial", "renew", "plan", "checkout", "pay"
+              )
+
+              fun matchPriority(text: String): List<Pair<String, Int>> {
+                  val low = text.lowercase()
+                  return priority.filter { low.contains(it.first.lowercase()) }
+              }
+
+              fun matchKeywords(text: String): List<String> {
+                  val low = text.lowercase()
+                  return keywords.filter { low.contains(it) }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/phantom/apkanalyzer/analyzer/Models.kt <<'EOF'
+          package com.phantom.apkanalyzer.analyzer
+
+          data class MethodHit(
+              val className: String,
+              val methodName: String,
+              val signature: String,
+              val score: Int,
+              val matchedKeywords: List<String>,
+              val matchedPriority: List<String>,
+              val dex: String,
+              val priority: Boolean,
+              val classOnly: Boolean
+          )
+
+          data class TextHit(val text: String, val keywords: List<String>)
+          data class KeywordHit(val keyword: String, val count: Int)
+
+          data class ScanResult(
+              val fileName: String = "",
+              val dexCount: Int = 0,
+              val totalMethods: Int = 0,
+              val totalTexts: Int = 0,
+              val priorities: List<MethodHit> = emptyList(),
+              val methods: List<MethodHit> = emptyList(),
+              val keywords: List<KeywordHit> = emptyList(),
+              val texts: List<TextHit> = emptyList(),
+              val error: String? = null
+          )
+
+          private fun esc(s: String): String = s
+              .replace("\\", "\\\\")
+              .replace("\"", "\\\"")
+              .replace("\n", "\\n")
+              .replace("\r", "")
+
+          fun ScanResult.toJson(): String {
+              val sb = StringBuilder()
+              sb.append("{\n")
+              sb.append("  \"file\": \"${esc(fileName)}\",\n")
+              sb.append("  \"dex_files\": $dexCount,\n")
+              sb.append("  \"total_methods\": $totalMethods,\n")
+              sb.append("  \"total_texts\": $totalTexts,\n")
+              sb.append("  \"priorities\": [\n")
+              sb.append(priorities.joinToString(",\n") { m ->
+                  "    {\"class\": \"${esc(m.className)}\", \"method\": \"${esc(m.methodName)}\", " +
+                  "\"sig\": \"${esc(m.signature)}\", \"score\": ${m.score}, " +
+                  "\"keywords\": [${m.matchedKeywords.joinToString { "\"${esc(it)}\"" }}], " +
+                  "\"priority\": [${m.matchedPriority.joinToString { "\"${esc(it)}\"" }}], " +
+                  "\"dex\": \"${esc(m.dex)}\"}"
+              })
+              sb.append("\n  ],\n")
+              sb.append("  \"keywords\": [\n")
+              sb.append(keywords.joinToString(",\n") { k ->
+                  "    {\"keyword\": \"${esc(k.keyword)}\", \"count\": ${k.count}}"
+              })
+              sb.append("\n  ],\n")
+              sb.append("  \"texts\": [\n")
+              sb.append(texts.joinToString(",\n") { t ->
+                  "    {\"text\": \"${esc(t.text)}\", \"keywords\": [${t.keywords.joinToString { "\"${esc(it)}\"" }}]}"
+              })
+              sb.append("\n  ]\n}")
+              return sb.toString()
+          }
+          EOF
+
+          cat > app/src/main/java/com/phantom/apkanalyzer/analyzer/ApkAnalyzer.kt <<'EOF'
+          package com.phantom.apkanalyzer.analyzer
+
+          import android.content.Context
+          import org.jf.dexlib2.DexFileFactory
+          import org.jf.dexlib2.Opcodes
+          import org.jf.dexlib2.iface.instruction.ReferenceInstruction
+          import org.jf.dexlib2.iface.reference.StringReference
+          import org.jf.dexlib2.util.ReferenceUtil
+          import java.io.File
+          import java.util.zip.ZipFile
+
+          class ApkAnalyzer(private val ctx: Context) {
+
+              fun analyze(apk: File, fileName: String, progress: (String) -> Unit): ScanResult {
+                  val zip = ZipFile(apk)
+                  val dexEntries = zip.entries().asSequence()
+                      .filter { it.name.startsWith("classes") && it.name.endsWith(".dex") }
+                      .map { it.name }
+                      .sorted()
+                      .toList()
+
+                  progress("لقيت ${dexEntries.size} ملف DEX")
+
+                  val strings = LinkedHashSet<String>()
+                  var totalMethods = 0
+                  val methods = mutableListOf<MethodHit>()
+                  val priorities = mutableListOf<MethodHit>()
+
+                  dexEntries.forEachIndexed { idx, entry ->
+                      progress("جاري فحص $entry (${idx + 1}/${dexEntries.size})")
+                      try {
+                          val dex = DexFileFactory.loadDexEntry(zip, entry, false, Opcodes.forApi(24))
+                          for (cd in dex.classes) {
+                              val cls = cd.type
+                              var classHasPriority = false
+                              for (m in cd.methods) {
+                                  totalMethods++
+                                  val sig = ReferenceUtil.getMethodDescriptor(m)
+                                  val hay = "$cls $sig"
+                                  val pri = Rules.matchPriority(hay)
+                                  val kws = Rules.matchKeywords(hay)
+
+                                  if (pri.isNotEmpty() || kws.isNotEmpty()) {
+                                      val hit = MethodHit(
+                                          className = cls,
+                                          methodName = m.name,
+                                          signature = sig,
+                                          score = pri.sumOf { it.second } + kws.size,
+                                          matchedKeywords = kws,
+                                          matchedPriority = pri.map { it.first },
+                                          dex = entry,
+                                          priority = pri.isNotEmpty(),
+                                          classOnly = false
+                                      )
+                                      methods += hit
+                                      if (hit.priority) {
+                                          priorities += hit
+                                          classHasPriority = true
+                                      }
+                                  }
+
+                                  m.implementation?.instructions?.forEach { insn ->
+                                      val ref = (insn as? ReferenceInstruction)?.reference
+                                      if (ref is StringReference) strings.add(ref.string)
+                                  }
+                              }
+
+                              if (!classHasPriority) {
+                                  val pri = Rules.matchPriority(cls)
+                                  if (pri.isNotEmpty()) {
+                                      val hit = MethodHit(
+                                          className = cls,
+                                          methodName = "(class)",
+                                          signature = cls,
+                                          score = pri.sumOf { it.second },
+                                          matchedKeywords = Rules.matchKeywords(cls),
+                                          matchedPriority = pri.map { it.first },
+                                          dex = entry,
+                                          priority = true,
+                                          classOnly = true
+                                      )
+                                      methods += hit
+                                      priorities += hit
+                                  }
+                              }
+                          }
+                      } catch (e: Throwable) {
+                          progress("تخطي $entry: ${e.message}")
+                      }
+                  }
+                  zip.close()
+
+                  progress("ترتيب النتائج...")
+                  val sortedPriorities = priorities.sortedByDescending { it.score }
+                  val sortedMethods = methods.sortedByDescending { it.score }
+
+                  val texts = strings.map { s -> TextHit(s, Rules.matchKeywords(s)) }
+
+                  val keywordCounts = Rules.keywords.map { kw ->
+                      var c = 0
+                      for (s in strings) if (s.lowercase().contains(kw)) c++
+                      for (m in methods) {
+                          if (m.signature.lowercase().contains(kw)) c++
+                      }
+                      KeywordHit(kw, c)
+                  }.sortedByDescending { it.count }
+
+                  return ScanResult(
+                      fileName = fileName,
+                      dexCount = dexEntries.size,
+                      totalMethods = totalMethods,
+                      totalTexts = strings.size,
+                      priorities = sortedPriorities,
+                      methods = sortedMethods,
+                      keywords = keywordCounts,
+                      texts = texts
+                  )
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/phantom/apkanalyzer/ui/HeaderAdapter.kt <<'EOF'
+          package com.phantom.apkanalyzer.ui
+
+          import android.view.LayoutInflater
+          import android.view.ViewGroup
+          import androidx.recyclerview.widget.RecyclerView
+          import com.phantom.apkanalyzer.databinding.ItemHeaderBinding
+
+          class HeaderAdapter(
+              private val onReady: (ItemHeaderBinding) -> Unit
+          ) : RecyclerView.Adapter<HeaderAdapter.VH>() {
+
+              class VH(val b: ItemHeaderBinding) : RecyclerView.ViewHolder(b.root)
+
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+                  val b = ItemHeaderBinding.inflate(
+                      LayoutInflater.from(parent.context), parent, false
+                  )
+                  onReady(b)
+                  return VH(b)
+              }
+
+              override fun onBindViewHolder(holder: VH, position: Int) = Unit
+              override fun getItemCount(): Int = 1
+          }
+          EOF
+
+          cat > app/src/main/java/com/phantom/apkanalyzer/ui/RowAdapter.kt <<'EOF'
+          package com.phantom.apkanalyzer.ui
+
+          import android.view.LayoutInflater
+          import android.view.View
+          import android.view.ViewGroup
+          import androidx.recyclerview.widget.RecyclerView
+          import com.phantom.apkanalyzer.databinding.ItemRowBinding
+
+          class RowAdapter : RecyclerView.Adapter<RowAdapter.VH>() {
+
+              data class Row(
+                  val title: String,
+                  val subtitle: String,
+                  val meta: String,
+                  val accent: Int
+              )
+
+              private var items: List<Row> = emptyList()
+
+              fun submit(list: List<Row>) {
+                  items = list
+                  notifyDataSetChanged()
+              }
+
+              override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+                  VH(ItemRowBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+              override fun getItemCount(): Int = items.size
+
+              override fun onBindViewHolder(holder: VH, position: Int) = holder.bind(items[position])
+
+              class VH(val b: ItemRowBinding) : RecyclerView.ViewHolder(b.root) {
+                  fun bind(row: Row) {
+                      b.tvTitle.text = row.title
+                      b.tvSubtitle.text = row.subtitle
+                      b.tvSubtitle.setTextColor(row.accent)
+                      b.tvMeta.text = row.meta
+                      b.tvMeta.visibility = if (row.meta.isEmpty()) View.GONE else View.VISIBLE
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/phantom/apkanalyzer/MainActivity.kt <<'EOF'
+          package com.phantom.apkanalyzer
+
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.OpenableColumns
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.content.ContextCompat
+          import androidx.core.widget.doAfterTextChanged
+          import androidx.lifecycle.lifecycleScope
+          import androidx.recyclerview.widget.ConcatAdapter
+          import androidx.recyclerview.widget.LinearLayoutManager
+          import com.phantom.apkanalyzer.analyzer.ApkAnalyzer
+          import com.phantom.apkanalyzer.analyzer.MethodHit
+          import com.phantom.apkanalyzer.analyzer.ScanResult
+          import com.phantom.apkanalyzer.analyzer.toJson
+          import com.phantom.apkanalyzer.databinding.ActivityMainBinding
+          import com.phantom.apkanalyzer.databinding.ItemHeaderBinding
+          import com.phantom.apkanalyzer.ui.HeaderAdapter
+          import com.phantom.apkanalyzer.ui.RowAdapter
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import java.io.File
+
+          class MainActivity : AppCompatActivity() {
+
+              private lateinit var binding: ActivityMainBinding
+              private lateinit var headerAdapter: HeaderAdapter
+              private lateinit var rowAdapter: RowAdapter
+              private var hb: ItemHeaderBinding? = null
+
+              private var result: ScanResult? = null
+              private var tab = Tab.PRIORITY
+              private var query = ""
+
+              private val PINK = Color.parseColor("#FF4FB2")
+              private val CYAN = Color.parseColor("#6EE7FF")
+              private val MUTED = Color.parseColor("#8C86A8")
+
+              private enum class Tab { PRIORITY, METHODS, KEYWORDS, TEXTS }
+
+              private val pickApk = registerForActivityResult(
+                  ActivityResultContracts.OpenDocument()
+              ) { uri -> uri?.let { startScan(it) } }
+
+              private val exportDoc = registerForActivityResult(
+                  ActivityResultContracts.CreateDocument("application/json")
+              ) { uri -> uri?.let { writeExport(it) } }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  binding = ActivityMainBinding.inflate(layoutInflater)
+                  setContentView(binding.root)
+
+                  rowAdapter = RowAdapter()
+                  headerAdapter = HeaderAdapter { b -> bindHeader(b) }
+
+                  binding.recycler.layoutManager = LinearLayoutManager(this)
+                  binding.recycler.adapter = ConcatAdapter(headerAdapter, rowAdapter)
+              }
+
+              private fun bindHeader(b: ItemHeaderBinding) {
+                  hb = b
+
+                  b.boxDrop.setOnClickListener { pickApk.launch(arrayOf("*/*")) }
+
+                  b.btnExport.setOnClickListener {
+                      if (result == null) toast("لا توجد نتائج للتصدير")
+                      else exportDoc.launch("scan_result.json")
+                  }
+
+                  b.btnNew.setOnClickListener { reset() }
+
+                  b.tvTabPriority.setOnClickListener { setTab(Tab.PRIORITY) }
+                  b.tvTabMethods.setOnClickListener { setTab(Tab.METHODS) }
+                  b.tvTabKeywords.setOnClickListener { setTab(Tab.KEYWORDS) }
+                  b.tvTabTexts.setOnClickListener { setTab(Tab.TEXTS) }
+
+                  b.etSearch.doAfterTextChanged {
+                      query = it?.toString()?.trim()?.lowercase() ?: ""
+                      rebuild()
+                  }
+
+                  setTab(tab)
+              }
+
+              private fun setTab(t: Tab) {
+                  tab = t
+                  val b = hb ?: return
+
+                  val activeText = Color.parseColor("#0B0614")
+                  val inactiveText = Color.parseColor("#C9C3E6")
+
+                  fun style(view: TextView, selected: Boolean) {
+                      view.background = if (selected)
+                          ContextCompat.getDrawable(this, R.drawable.bg_tab_active)
+                      else
+                          ContextCompat.getDrawable(this, R.drawable.bg_tab_inactive)
+                      view.setTextColor(if (selected) activeText else inactiveText)
+                      view.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                  }
+
+                  style(b.tvTabPriority, t == Tab.PRIORITY)
+                  style(b.tvTabMethods, t == Tab.METHODS)
+                  style(b.tvTabKeywords, t == Tab.KEYWORDS)
+                  style(b.tvTabTexts, t == Tab.TEXTS)
+
+                  rebuild()
+              }
+
+              private fun startScan(uri: Uri) {
+                  val b = hb
+                  b?.progressBar?.progress = 0
+                  b?.tvStatus?.text = "جاري الفحص..."
+
+                  lifecycleScope.launch {
+                      val res = withContext(Dispatchers.IO) {
+                          try {
+                              val tmp = File(cacheDir, "target.apk")
+                              contentResolver.openInputStream(uri)?.use { inp ->
+                                  tmp.outputStream().use { out -> inp.copyTo(out) }
+                              }
+                              val name = displayName(uri)
+                              ApkAnalyzer(this@MainActivity).analyze(tmp, name) { msg ->
+                                  runOnUiThread { hb?.tvStatus?.text = msg }
+                              }
+                          } catch (e: Throwable) {
+                              ScanResult(error = e.message ?: "خطأ غير معروف")
+                          }
+                      }
+
+                      result = res
+                      if (res.error != null) {
+                          hb?.tvStatus?.text = "فشل: ${res.error}"
+                          return@launch
+                      }
+
+                      hb?.progressBar?.max = res.dexCount.coerceAtLeast(1)
+                      hb?.progressBar?.progress = res.dexCount
+
+                      hb?.tvDex?.text = res.dexCount.toString()
+                      hb?.tvMethods?.text = res.totalMethods.toString()
+                      hb?.tvTexts?.text = res.totalTexts.toString()
+                      hb?.tvMatches?.text = res.priorities.size.toString()
+                      hb?.tvFile?.text = res.fileName
+                      hb?.tvStatus?.text = "خلص الفحص • لقينا ${res.priorities.size} أولوية و ${res.keywords.size} كلمة"
+
+                      setTab(Tab.PRIORITY)
+                  }
+              }
+
+              private fun rebuild() {
+                  val r = result ?: run { rowAdapter.submit(emptyList()); return }
+                  val q = query
+
+                  val rows: List<RowAdapter.Row> = when (tab) {
+                      Tab.PRIORITY -> r.priorities
+                          .filter { matches(it, q) }
+                          .map { m ->
+                              RowAdapter.Row(
+                                  title = m.className,
+                                  subtitle = if (m.classOnly) "(class match)" else m.signature,
+                                  meta = "score ${m.score} • ${m.matchedPriority.joinToString(", ")} • DEX ${m.dex}",
+                                  accent = PINK
+                              )
+                          }
+
+                      Tab.METHODS -> r.methods
+                          .filter { matches(it, q) }
+                          .map { m ->
+                              RowAdapter.Row(
+                                  title = m.className,
+                                  subtitle = if (m.classOnly) "(class match)" else m.signature,
+                                  meta = "score ${m.score} • ${m.matchedKeywords.joinToString(", ")}",
+                                  accent = CYAN
+                              )
+                          }
+
+                      Tab.KEYWORDS -> r.keywords
+                          .filter { it.keyword.contains(q) }
+                          .map { k ->
+                              RowAdapter.Row(
+                                  title = k.keyword,
+                                  subtitle = "${k.count} مرة",
+                                  meta = "كلمة مفتاحية",
+                                  accent = CYAN
+                              )
+                          }
+
+                      Tab.TEXTS -> r.texts
+                          .filter { q.isEmpty() || it.text.lowercase().contains(q) }
+                          .map { t ->
+                              RowAdapter.Row(
+                                  title = t.text,
+                                  subtitle = if (t.keywords.isEmpty()) "نص" else t.keywords.joinToString(", "),
+                                  meta = "",
+                                  accent = MUTED
+                              )
+                          }
+                  }
+
+                  rowAdapter.submit(rows)
+              }
+
+              private fun matches(m: MethodHit, q: String): Boolean {
+                  if (q.isEmpty()) return true
+                  return m.className.lowercase().contains(q) ||
+                          m.signature.lowercase().contains(q) ||
+                          m.matchedPriority.any { it.lowercase().contains(q) } ||
+                          m.matchedKeywords.any { it.contains(q) }
+              }
+
+              private fun reset() {
+                  result = null
+                  query = ""
+                  hb?.etSearch?.setText("")
+                  hb?.tvDex?.text = "0"
+                  hb?.tvMethods?.text = "0"
+                  hb?.tvTexts?.text = "0"
+                  hb?.tvMatches?.text = "0"
+                  hb?.tvFile?.text = "لم يتم اختيار ملف"
+                  hb?.tvStatus?.text = "بانتظار اختيار ملف"
+                  hb?.progressBar?.progress = 0
+                  rowAdapter.submit(emptyList())
+                  setTab(Tab.PRIORITY)
+              }
+
+              private fun writeExport(uri: Uri) {
+                  val r = result ?: return
+                  contentResolver.openOutputStream(uri)?.use { out ->
+                      out.write(r.toJson().toByteArray())
+                  }
+                  toast("تم التصدير")
+              }
+
+              private fun displayName(uri: Uri): String {
+                  var name = uri.lastPathSegment ?: "target.apk"
+                  try {
+                      contentResolver.query(uri, null, null, null, null)?.use { c ->
+                          if (c.moveToFirst()) {
+                              val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                              if (idx >= 0) name = c.getString(idx)
+                          }
+                      }
+                  } catch (_: Throwable) {}
+                  return name
+              }
+
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+          }
+          EOF
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Commit materialized files
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          if ! git diff --cached --quiet; then
+            git commit -m "materialize project files [skip ci]"
+            git push
+          fi
